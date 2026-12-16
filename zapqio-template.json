@@ -1,9 +1,9 @@
 {
   "formatVersion": 1,
-  "name": ".NET module",
-  "description": ".NET 8 module with tests and module.zip built by CI.",
+  "name": "PDF printing for Windows",
+  "description": "List permitted queues, print PDF labels and check the status of Windows print jobs.",
   "kind": "Dotnet",
   "branch": "main",
-  "packageName": "Template.Module",
+  "packageName": "Zapqio.Runner.Module.Printing",
   "buildMode": "CiZip"
 }

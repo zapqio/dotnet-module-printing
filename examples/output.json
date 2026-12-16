@@ -1,1 +1,9 @@
-{"Message":"Cześć, Anna!"}
+{
+  "jobId": "ece00cf5-7d7a-48aa-9ef7-0285a3b4e5e1",
+  "printerName": "Test 100x150",
+  "printJobId": 1766591023,
+  "pages": 1,
+  "copies": 1,
+  "success": true,
+  "status": "Queued"
+}

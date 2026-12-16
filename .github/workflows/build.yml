@@ -35,7 +35,7 @@ jobs:
 
       - name: Restore public dependencies
         run: |
-          dotnet restore tests/Template.Module.Tests/Template.Module.Tests.csproj --source https://api.nuget.org/v3/index.json
+          dotnet restore tests/Printing.Tests/Printing.Tests.csproj --source https://api.nuget.org/v3/index.json
           if ($LASTEXITCODE -ne 0) {
             throw 'Test dependency restore failed.'
           }
@@ -46,13 +46,14 @@ jobs:
           }
 
       - name: Test
-        run: dotnet test tests/Template.Module.Tests/Template.Module.Tests.csproj -c Release --no-restore --nologo
+        run: dotnet test tests/Printing.Tests/Printing.Tests.csproj -c Release --no-restore --nologo
 
       - name: Run the example
+        if: matrix.os == 'windows-latest'
         run: dotnet run --project tools/LocalRunner/LocalRunner.csproj -c Release --no-restore -- examples/input.json
 
       - name: Publish module
-        run: dotnet publish Template.Module.csproj -c Release --no-restore -o artifacts/publish --nologo
+        run: dotnet publish Zapqio.Runner.Module.Printing.csproj -c Release --no-restore -o artifacts/publish --nologo
 
       - name: Check package
         run: ./tools/Test-Package.ps1 -PackagePath artifacts/module.zip

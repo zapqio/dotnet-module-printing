@@ -1,0 +1,4 @@
+{
+  "allowedPrinters": ["Test 100x150"],
+  "timeoutSeconds": 120
+}

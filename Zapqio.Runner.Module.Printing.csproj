@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Zapqio.Runner.Module.Printing</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <IsPackable>false</IsPackable>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**;tools/**;artifacts/**;Worker/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Runner supplies Core at runtime. Do not include its DLL in the module ZIP. -->
+    <PackageReference Include="Zapqio.Runner.Module.Core" Version="1.2.0" ExcludeAssets="runtime" />
+    <ProjectReference Include="Worker/Printing.Worker.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <InternalsVisibleTo Include="LocalRunner" />
+    <InternalsVisibleTo Include="Printing.Tests" />
+  </ItemGroup>
+
+  <!-- The process has its own runtime config and native dependencies. -->
+  <Target Name="IncludePrintingWorker" BeforeTargets="GetCopyToOutputDirectoryItems;ComputeFilesToPublish" DependsOnTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <_WorkerFile Include="Worker/bin/$(Configuration)/net8.0/win-x64/**/*"
+                   Exclude="Worker/bin/**/*.pdb;Worker/bin/**/*.db*;Worker/bin/**/*.pdf;Worker/bin/**/printing.json" />
+      <ContentWithTargetPath Include="@(_WorkerFile)">
+        <TargetPath>worker/%(_WorkerFile.RecursiveDir)%(_WorkerFile.Filename)%(_WorkerFile.Extension)</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ContentWithTargetPath>
+    </ItemGroup>
+  </Target>
+
+  <!-- Web's Runner mode overrides PublishDir. Keep the ZIP beside that directory. -->
+  <Target Name="ZipAfterPublish" AfterTargets="Publish">
+    <PropertyGroup>
+      <ModuleZipPath>$(PublishDir)../module.zip</ModuleZipPath>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(PublishDir)##Dll" Lines="$(TargetFileName)" Overwrite="true" Encoding="UTF-8" />
+    <Delete Files="$(ModuleZipPath)" Condition="Exists('$(ModuleZipPath)')" />
+    <ZipDirectory SourceDirectory="$(PublishDir)" DestinationFile="$(ModuleZipPath)" />
+    <Message Importance="High" Text="Module package: $(ModuleZipPath)" />
+  </Target>
+</Project>

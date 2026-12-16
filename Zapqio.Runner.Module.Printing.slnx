@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Zapqio.Runner.Module.Printing.csproj" />
+  <Project Path="tests/Printing.Tests/Printing.Tests.csproj" />
+  <Project Path="tools/LocalRunner/LocalRunner.csproj" />
+  <Project Path="Worker/Printing.Worker.csproj" />
+</Solution>

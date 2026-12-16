@@ -8,13 +8,16 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../Template.Module.csproj" />
+    <ProjectReference Include="../../Zapqio.Runner.Module.Printing.csproj" />
+    <ProjectReference Include="../../Worker/Printing.Worker.csproj" Aliases="Worker" />
     <PackageReference Include="Zapqio.Runner.Module.Core" Version="1.2.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../../examples/*.pdf" Link="examples/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="fixtures/*.pdf" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../examples/*.json" Link="examples/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

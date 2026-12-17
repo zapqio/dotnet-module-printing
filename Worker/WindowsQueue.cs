@@ -9,7 +9,6 @@ internal sealed class WindowsQueue(string? pdfOutputDirectory, Guid jobId) : IPr
 {
     private const string PdfPrinter = "Microsoft Print to PDF";
     private const int InsufficientBuffer = 122;
-    private const int InvalidParameter = 87;
 
     public PrinterInfo[] List(string[] allowed)
     {
@@ -118,46 +117,52 @@ internal sealed class WindowsQueue(string? pdfOutputDirectory, Guid jobId) : IPr
         return handle;
     }
 
-    public string Status(SavedJob job)
+    public (int Number, string Status)? FindJob(string printer, string marker)
     {
-        using var handle = Open(job.Printer);
-        int number = job.PrintJobId!.Value;
-        GetJobW(handle, number, 1, 0, 0, out var size);
-        int error = Marshal.GetLastWin32Error();
-        if (error == InvalidParameter)
+        using var handle = Open(printer);
+        var size = 0;
+        // The queue can grow between sizing the buffer and reading it.
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            return "NotInQueue";
-        }
-
-        if (error != InsufficientBuffer || size <= 0)
-        {
-            throw new PrintFailure("QueueReadFailed");
-        }
-
-        var memory = Marshal.AllocHGlobal(size);
-        try
-        {
-            if (!GetJobW(handle, number, 1, memory, size, out _))
+            var buffer = size == 0 ? 0 : Marshal.AllocHGlobal(size);
+            try
             {
-                return Marshal.GetLastWin32Error() == InvalidParameter
-                    ? "NotInQueue" : throw new PrintFailure("QueueReadFailed");
-            }
+                if (EnumJobsW(handle, 0, uint.MaxValue, 1, buffer, size, out var needed, out var count))
+                {
+                    for (var index = 0; index < count; index++)
+                    {
+                        var job = Marshal.PtrToStructure<JobInfo1>(buffer + index * Marshal.SizeOf<JobInfo1>());
+                        var title = Marshal.PtrToStringUni(job.Document);
+                        if (MatchStatus(marker, title, job.Status) is { } status)
+                        {
+                            return (job.Number, status);
+                        }
+                    }
 
-            var info = Marshal.PtrToStructure<JobInfo1>(memory);
-            return MatchStatus(job, info.Number, Marshal.PtrToStringUni(info.Document), info.Status);
+                    return null;
+                }
+
+                if (Marshal.GetLastWin32Error() != InsufficientBuffer || needed <= size)
+                {
+                    break;
+                }
+
+                size = needed;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
         }
-        finally
-        {
-            Marshal.FreeHGlobal(memory);
-        }
+
+        throw new PrintFailure("QueueReadFailed");
     }
 
-    internal static string MatchStatus(SavedJob job, int number, string? title, uint status)
+    internal static string? MatchStatus(string marker, string? title, uint status)
     {
-        if (number != job.PrintJobId || title is null ||
-            !(title == job.Marker || title.StartsWith(job.Marker + " ", StringComparison.Ordinal)))
+        if (title is null || !(title == marker || title.StartsWith(marker + " ", StringComparison.Ordinal)))
         {
-            return "Unknown";
+            return null;
         }
 
         const uint paused = 1, error = 2, printing = 16, offline = 32, noPaper = 64, printed = 128;
@@ -223,5 +228,6 @@ internal sealed class WindowsQueue(string? pdfOutputDirectory, Guid jobId) : IPr
     private static extern bool ClosePrinter(nint handle);
 
     [DllImport(Spooler, ExactSpelling = true, SetLastError = true)]
-    private static extern bool GetJobW(PrinterHandle handle, int id, int level, nint job, int size, out int needed);
+    private static extern bool EnumJobsW(PrinterHandle handle, uint first, uint jobs, int level, nint buffer,
+        int size, out int needed, out int returned);
 }

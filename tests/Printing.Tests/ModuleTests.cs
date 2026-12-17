@@ -61,7 +61,7 @@ public sealed class ModuleTests : IDisposable
     }
 
     [WindowsFact]
-    public async Task PreviewChecksTheViewerAndTransfersOnlyThePdfWithoutAQueueOrRegistry()
+    public async Task PreviewChecksTheViewerAndTransfersOnlyThePdfWithoutAQueue()
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -149,7 +149,7 @@ public sealed class ModuleTests : IDisposable
     }
 
     [WindowsFact]
-    public async Task WorkerRestartsReplayTheSameResultAndStatusUsesOriginalId()
+    public async Task WorkerPrintsEveryAttemptAndReportsOnlyLiveStatus()
     {
         var printers = JsonSerializer.Deserialize<GetPrintersOutput>(await new GetPrinters(Simulator).Run("{}"))!;
         Assert.Contains(printers.Printers, p => p.PrinterName == "Test 100x150");
@@ -158,31 +158,35 @@ public sealed class ModuleTests : IDisposable
         var print = JsonSerializer.Deserialize<PrintPdfOutput>(result)!;
         Assert.Equal(id, print.JobId);
         Assert.True(print.PrintJobId > 0);
-        Assert.Equal(result, await Invoke(new PrintPdf(Simulator), id, Example));
+        Assert.Equal("Queued", print.Status);
+
+        var changed = JsonNode.Parse(Example)!;
+        changed["copies"] = 2;
+        var retry = await Invoke(new PrintPdf(Simulator), id, changed.ToJsonString());
+        Assert.Equal(2, JsonSerializer.Deserialize<PrintPdfOutput>(retry)!.Copies);
+
         var json = JsonSerializer.Serialize(new { jobId = id });
         var status = await Invoke(new GetPrintJobStatus(Simulator), Guid.NewGuid(), json);
         var output = JsonSerializer.Deserialize<GetPrintJobStatusOutput>(status)!;
         Assert.Equal(id, output.JobId);
-        Assert.Equal(print.PrintJobId, output.PrintJobId);
-        Assert.Equal("Queued", output.SubmissionStatus);
+        Assert.Null(output.PrintJobId);
+        Assert.Null(output.PrinterName);
+        Assert.Equal("Unknown", output.SubmissionStatus);
         Assert.Equal("NotInQueue", output.QueueStatus);
-
-        var changed = JsonNode.Parse(Example)!;
-        changed["copies"] = 2;
-        var error = await Assert.ThrowsAsync<PrintFailure>(() => Invoke(new PrintPdf(Simulator), id, changed.ToJsonString()));
-        Assert.Equal("JobConflict", error.Message);
-        var another = await Invoke(new PrintPdf(Simulator), Guid.NewGuid(), changed.ToJsonString());
-        Assert.Equal(2, JsonSerializer.Deserialize<PrintPdfOutput>(another)!.Copies);
+        Assert.Empty(Directory.GetFileSystemEntries(_directory));
     }
 
     [WindowsFact]
-    public async Task DoesNotRecreateMissingRegistryOrUseDefaultPrinter()
+    public async Task PrintingJsonAloneIsEnoughAndEmptyAllowlistNeverUsesDefaultPrinter()
     {
         var client = new PrintingClient(_directory, false);
-        File.WriteAllText(Path.Combine(_directory, "printing.json"), """{"allowedPrinters":[]}""");
+        var config = Path.Combine(_directory, "printing.json");
+        File.WriteAllText(config, """{"allowedPrinters":[]}""");
+        var list = await new GetPrinters(client).Run("{}");
+        Assert.Empty(JsonSerializer.Deserialize<GetPrintersOutput>(list)!.Printers);
         var error = await Assert.ThrowsAsync<PrintFailure>(() => Invoke(new PrintPdf(client), Guid.NewGuid(), Example));
-        Assert.Equal("RegistryUnavailable", error.Message);
-        Assert.False(File.Exists(Path.Combine(_directory, "Printing", "jobs.db")));
+        Assert.Equal("PrinterUnavailable", error.Message);
+        Assert.Equal([config], Directory.GetFileSystemEntries(_directory));
     }
 
     [WindowsFact]
@@ -198,28 +202,26 @@ public sealed class ModuleTests : IDisposable
     }
 
     [WindowsFact]
-    public async Task ParallelAttemptsReturnAtMostOneQueueNumberAcrossWorkerProcesses()
+    public async Task ParallelAttemptsCanSubmitTheSameJobIndependently()
     {
         var id = Guid.NewGuid();
         var method = new PrintPdf(Simulator);
-        var input = Example;
-        async Task<string?> Attempt()
-        {
-            try
-            {
-                return await Invoke(method, id, input);
-            }
-            catch (PrintFailure error) when (error.Message == "JobInProgress")
-            {
-                return null;
-            }
-        }
+        var calls = await Task.WhenAll(Invoke(method, id, Example), Invoke(method, id, Example));
+        Assert.All(calls, value => Assert.Equal(id, JsonSerializer.Deserialize<PrintPdfOutput>(value)!.JobId));
+        Assert.Empty(Directory.GetFileSystemEntries(_directory));
+    }
 
-        var calls = await Task.WhenAll(Attempt(), Attempt(), Attempt());
-        var completed = calls.Where(value => value != null).ToList();
-        Assert.NotEmpty(completed);
-        var replay = await Invoke(method, id, input);
-        Assert.All(completed, result => Assert.Equal(replay, result));
+    [WindowsFact]
+    public async Task StatusCanReadWindowsQueuesWithoutPrinting()
+    {
+        var client = new PrintingClient(_directory, false);
+        var config = Path.Combine(_directory, "printing.json");
+        var settings = new { allowedPrinters = new[] { "Microsoft Print to PDF" }, pdfOutputDirectory = _directory };
+        File.WriteAllText(config, JsonSerializer.Serialize(settings));
+        var input = JsonSerializer.Serialize(new { jobId = Guid.NewGuid() });
+        var result = await new GetPrintJobStatus(client).Run(input);
+        Assert.Equal("NotInQueue", JsonSerializer.Deserialize<GetPrintJobStatusOutput>(result)!.QueueStatus);
+        Assert.Equal([config], Directory.GetFileSystemEntries(_directory));
     }
 
     [WindowsFact]

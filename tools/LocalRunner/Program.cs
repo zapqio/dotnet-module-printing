@@ -3,7 +3,7 @@ using Zapqio.Runner.Core;
 using Zapqio.Runner.Module.Printing.Methods;
 using Zapqio.Runner.Module.Printing.Services;
 
-// Local tests always use the simulator and a separate, persistent database.
+// Local tests always use the simulator.
 var client = new PrintingClient(Path.Combine(AppContext.BaseDirectory, "simulation"), true);
 try
 {

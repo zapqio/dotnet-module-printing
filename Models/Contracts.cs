@@ -57,7 +57,7 @@ public sealed record PrintPdfOutput(
 public sealed record GetPrintJobStatusInput([property: JsonPropertyName("jobId")] Guid JobId);
 public sealed record GetPrintJobStatusOutput(
     [property: JsonPropertyName("jobId")] Guid JobId,
-    [property: JsonPropertyName("printerName")] string PrinterName,
+    [property: JsonPropertyName("printerName")] string? PrinterName,
     [property: JsonPropertyName("printJobId")] int? PrintJobId,
     [property: JsonPropertyName("submissionStatus")] string SubmissionStatus,
     [property: JsonPropertyName("queueStatus")] string QueueStatus);

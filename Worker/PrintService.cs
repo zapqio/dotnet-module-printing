@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json;
 using Zapqio.Runner.Module.Printing.Models;
 
 namespace Printing.Worker;
@@ -8,7 +6,7 @@ internal interface IPrintQueue
 {
     PrinterInfo[] List(string[] allowed);
     IPrintDocument Prepare(string printer, PrintPdfInput input);
-    string Status(SavedJob job);
+    (int Number, string Status)? FindJob(string printer, string marker);
 }
 
 internal interface IPrintDocument : IDisposable
@@ -19,7 +17,7 @@ internal interface IPrintDocument : IDisposable
     void Finish();
 }
 
-internal sealed class PrintService(IPrintQueue queue, JobStore store)
+internal sealed class PrintService(IPrintQueue queue)
 {
     public PrintPdfOutput Print(WorkerRequest request)
     {
@@ -31,12 +29,6 @@ internal sealed class PrintService(IPrintQueue queue, JobStore store)
         }
 
         var bytes = PdfDocument.Decode(input.PdfBase64);
-        var fingerprint = Fingerprint(input, bytes);
-        if (store.Find(id) is { } saved)
-        {
-            return Replay(saved, fingerprint);
-        }
-
         var printer = queue.List(request.AllowedPrinters).FirstOrDefault(p =>
             string.Equals(p.PrinterName, input.PrinterName, StringComparison.OrdinalIgnoreCase))
             ?? throw new PrintFailure("PrinterUnavailable");
@@ -44,19 +36,10 @@ internal sealed class PrintService(IPrintQueue queue, JobStore store)
         using var pdf = new PdfDocument(bytes, input.Copies);
         using var document = queue.Prepare(printer.PrinterName, input);
         var layouts = pdf.Measure(document.Area, input.ScaleMode);
-        var job = new SavedJob(id, fingerprint, printer.PrinterName, $"ZQ-{id:N}",
-            layouts.Length, input.Copies, null, "Submitting");
-
-        if (!store.Reserve(job))
-        {
-            return Replay(store.Find(id) ?? throw new PrintFailure("RegistryUnavailable"), fingerprint);
-        }
-
-        int? number = null;
+        var marker = Marker(id);
         try
         {
-            number = document.Start(input.DocumentName is null ? job.Marker : $"{job.Marker} {input.DocumentName}");
-            store.Update(id, number, "Submitting");
+            var number = document.Start(input.DocumentName is null ? marker : $"{marker} {input.DocumentName}");
             for (var copy = 0; copy < input.Copies; copy++)
             {
                 for (var page = 0; page < layouts.Length; page++)
@@ -67,64 +50,27 @@ internal sealed class PrintService(IPrintQueue queue, JobStore store)
             }
 
             document.Finish();
-            store.Update(id, number, "Queued");
-            return (job with { PrintJobId = number }).Result();
+            return new PrintPdfOutput(id, printer.PrinterName, number, layouts.Length, input.Copies);
         }
         catch
         {
-            try
-            {
-                store.Update(id, number, "OutcomeUnknown");
-            }
-            catch
-            {
-                // A durable Submitting row already prevents replay after loss of the disk.
-            }
-
             throw new PrintFailure("OutcomeUnknown");
         }
     }
 
     public GetPrintJobStatusOutput Status(Guid id, string[] allowed)
     {
-        var job = store.Find(id) ?? throw new PrintFailure("JobNotFound");
-        if (!allowed.Contains(job.Printer, StringComparer.OrdinalIgnoreCase))
+        var marker = Marker(id);
+        foreach (var printer in queue.List(allowed))
         {
-            throw new PrintFailure("PrinterUnavailable");
+            if (queue.FindJob(printer.PrinterName, marker) is { } job)
+            {
+                return new(id, printer.PrinterName, job.Number, "Queued", job.Status);
+            }
         }
 
-        var status = job.PrintJobId.HasValue ? queue.Status(job) : "Unknown";
-        return new(id, job.Printer, job.PrintJobId, job.State == "Submitting" ? "OutcomeUnknown" : job.State, status);
+        return new(id, null, null, "Unknown", "NotInQueue");
     }
 
-    private static PrintPdfOutput Replay(SavedJob job, string fingerprint)
-    {
-        if (job.Fingerprint != fingerprint)
-        {
-            throw new PrintFailure("JobConflict");
-        }
-
-        if (job.State != "Queued" || job.PrintJobId is not > 0)
-        {
-            throw new PrintFailure("OutcomeUnknown");
-        }
-
-        return job.Result();
-    }
-
-    private static string Fingerprint(PrintPdfInput input, byte[] bytes)
-    {
-        var normalized = new
-        {
-            Printer = input.PrinterName.ToUpperInvariant(),
-            PdfHash = Convert.ToHexString(SHA256.HashData(bytes)),
-            input.DocumentName,
-            input.Copies,
-            WidthTenths = (int?)(input.PaperWidthMm * 10),
-            HeightTenths = (int?)(input.PaperHeightMm * 10),
-            input.Orientation,
-            input.ScaleMode
-        };
-        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(normalized)));
-    }
+    private static string Marker(Guid id) => $"ZQ-{id:N}";
 }

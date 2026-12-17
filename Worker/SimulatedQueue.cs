@@ -23,7 +23,7 @@ internal sealed class SimulatedQueue : IPrintQueue
         return new SimulatedDocument(new PageArea(Pixels(width), Pixels(height), 203, 203));
     }
 
-    public string Status(SavedJob job) => "NotInQueue";
+    public (int Number, string Status)? FindJob(string printer, string marker) => null;
 
     private sealed class SimulatedDocument(PageArea area) : IPrintDocument
     {

@@ -80,8 +80,7 @@ public sealed class PrintingClient : IRunnerInjection
             throw new PrintFailure("PreviewDisabled");
         }
 
-        var database = Path.Combine(_configDirectory, "Printing", "jobs.db");
-        var request = new WorkerRequest(operation, settings.AllowedPrinters, database, jobId, document, _simulate,
+        var request = new WorkerRequest(operation, settings.AllowedPrinters, jobId, document, _simulate,
             preview, settings.PreviewUserSid, settings.PdfOutputDirectory);
         var directory = Path.GetDirectoryName(typeof(PrintingClient).Assembly.Location)!;
         using var process = new Process

@@ -14,7 +14,6 @@
     <None Include="../LICENSE" Link="licenses/Apache-2.0.txt" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../Models/*.cs" Link="Models/%(Filename)%(Extension)" />
     <PackageReference Include="bblanchon.PDFium.Win32" Version="161.0.8206" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.34" />
     <None Update="licenses/**/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

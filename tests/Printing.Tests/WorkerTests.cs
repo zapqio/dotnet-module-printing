@@ -1,6 +1,5 @@
 extern alias Worker;
 
-using System.Text;
 using Xunit;
 using W = Worker::Printing.Worker;
 using M = Worker::Zapqio.Runner.Module.Printing.Models;
@@ -12,7 +11,6 @@ public sealed class WorkerTests : IDisposable
     private readonly string _directory = Directory.CreateTempSubdirectory("printing-worker-").FullName;
     private readonly Guid _jobId = Guid.NewGuid();
     private readonly FakeQueue _queue = new();
-    private string Database => Path.Combine(_directory, "jobs.db");
 
     private M.WorkerRequest Request(string file = "examples/labels.pdf", int copies = 3)
     {
@@ -23,7 +21,7 @@ public sealed class WorkerTests : IDisposable
             DocumentName = "TEST-001",
             PdfBase64 = Convert.ToBase64String(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, file)))
         };
-        return new("print", ["Test"], Database, _jobId, input);
+        return new("print", ["Test"], _jobId, input);
     }
 
     [WindowsFact]
@@ -70,41 +68,46 @@ public sealed class WorkerTests : IDisposable
     }
 
     [Fact]
-    public void QueueNumberAloneDoesNotIdentifyAJob()
+    public void QueueStatusRequiresTheExactJobMarker()
     {
-        var job = new W.SavedJob(_jobId, "hash", "Test", "ZQ-123", 1, 1, 7, "Queued");
-        Assert.Equal("Unknown", W.WindowsQueue.MatchStatus(job, 7, "ZQ-1234", 128));
-        Assert.Equal("Unknown", W.WindowsQueue.MatchStatus(job, 8, "ZQ-123", 128));
-        Assert.Equal("Paused", W.WindowsQueue.MatchStatus(job, 7, "ZQ-123 Test", 1));
-        Assert.Equal("Error", W.WindowsQueue.MatchStatus(job, 7, "ZQ-123", 2));
-        Assert.Equal("Printing", W.WindowsQueue.MatchStatus(job, 7, "ZQ-123", 16));
-        Assert.Equal("ReportedPrinted", W.WindowsQueue.MatchStatus(job, 7, "ZQ-123", 128));
+        const string marker = "ZQ-123";
+        Assert.Null(W.WindowsQueue.MatchStatus(marker, null, 128));
+        Assert.Null(W.WindowsQueue.MatchStatus(marker, "ZQ-1234", 128));
+        Assert.Null(W.WindowsQueue.MatchStatus(marker, "Other ZQ-123", 128));
+        Assert.Equal("Paused", W.WindowsQueue.MatchStatus(marker, "ZQ-123 Test", 1));
+        Assert.Equal("Error", W.WindowsQueue.MatchStatus(marker, "ZQ-123", 2));
+        Assert.Equal("Printing", W.WindowsQueue.MatchStatus(marker, "ZQ-123", 16));
+        Assert.Equal("ReportedPrinted", W.WindowsQueue.MatchStatus(marker, "ZQ-123", 128));
     }
 
     [Fact]
-    public async Task OnlyOneConnectionCanReserveTheJobAndInitializationCannotEraseIt()
+    public void StatusOnlySearchesAllowedQueuesAndDoesNotInventHistory()
     {
-        W.JobStore.Initialize(Database);
-        var job = new W.SavedJob(_jobId, "hash", "Test", "ZQ-123", 1, 1, null, "Submitting");
-        var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(() =>
-        {
-            using var store = new W.JobStore(Database);
-            return store.Reserve(job);
-        })));
-        Assert.Single(results, x => x);
-        Assert.Throws<IOException>(() => W.JobStore.Initialize(Database));
-        using var restarted = new W.JobStore(Database);
-        Assert.Equal(job, restarted.Find(_jobId));
-        Assert.Equal("OutcomeUnknown", new W.PrintService(_queue, restarted).Status(_jobId, ["Test"]).SubmissionStatus);
-        Assert.Equal(0, _queue.Starts);
+        var service = new W.PrintService(_queue);
+        _queue.Title = $"ZQ-{_jobId:N} TEST-001";
+        var hidden = service.Status(_jobId, ["Other"]);
+        Assert.Equal("NotInQueue", hidden.QueueStatus);
+        Assert.Null(hidden.PrinterName);
+        Assert.Equal(0, _queue.Lookups);
+
+        var active = service.Status(_jobId, ["Test"]);
+        Assert.Equal(_jobId, active.JobId);
+        Assert.Equal(79, active.PrintJobId);
+        Assert.Equal("Test", active.PrinterName);
+        Assert.Equal("Printing", active.QueueStatus);
+
+        _queue.Title = null;
+        var gone = service.Status(_jobId, ["Test"]);
+        Assert.Equal("NotInQueue", gone.QueueStatus);
+        Assert.Equal("Unknown", gone.SubmissionStatus);
+        Assert.Null(gone.PrintJobId);
+        Assert.Null(gone.PrinterName);
     }
 
     [Fact]
     public void InvalidPayloadIsRejectedBeforeOpeningTheQueue()
     {
-        W.JobStore.Initialize(Database);
-        using var store = new W.JobStore(Database);
-        var service = new W.PrintService(_queue, store);
+        var service = new W.PrintService(_queue);
         var request = Request();
         foreach (var (value, code) in new[]
         {
@@ -118,68 +121,48 @@ public sealed class WorkerTests : IDisposable
             Assert.Equal(code, Assert.Throws<M.PrintFailure>(() => service.Print(invalid)).Message);
         }
 
-        Assert.Null(store.Find(_jobId));
         Assert.Equal(0, _queue.Starts);
     }
 
     [WindowsFact]
-    public void SubmitAllCopiesOnceAndReturnSavedResultWithoutConsultingPrinter()
+    public void EachAttemptSubmitsOneJobWithAllCopiesInOrder()
     {
-        W.JobStore.Initialize(Database);
         var request = Request();
-        M.PrintPdfOutput first;
-        using (var store = new W.JobStore(Database))
-        {
-            first = new W.PrintService(_queue, store).Print(request);
-        }
-
-        _queue.Offline = true;
-        using (var restarted = new W.JobStore(Database))
-        {
-            var service = new W.PrintService(_queue, restarted);
-            Assert.Equal(first, service.Print(request));
-            Assert.Equal("JobConflict", Assert.Throws<M.PrintFailure>(() => service.Print(Request("examples/label.pdf"))).Message);
-        }
-
+        var service = new W.PrintService(_queue);
+        var first = service.Print(request);
+        Assert.Equal(_jobId, first.JobId);
+        Assert.Equal(79, first.PrintJobId);
+        Assert.Equal(2, first.Pages);
+        Assert.Equal(3, first.Copies);
+        Assert.Equal($"ZQ-{_jobId:N} TEST-001", _queue.Title);
         Assert.Equal([0, 1, 0, 1, 0, 1], _queue.Pages);
-        Assert.Equal(1, _queue.Starts);
-        Assert.Equal(1, _queue.Completed);
-        string data = Encoding.ASCII.GetString(File.ReadAllBytes(Database));
-        Assert.DoesNotContain("TEST-001", data);
-        Assert.DoesNotContain("JVBER", data);
-        Assert.DoesNotContain("%PDF", data);
+
+        var retry = service.Print(request);
+        Assert.Equal(80, retry.PrintJobId);
+        Assert.Equal(2, _queue.Starts);
+        Assert.Equal(2, _queue.Completed);
     }
 
     [WindowsFact]
-    public void PageFailureSurvivesRestartWithKnownNumberAndNoResubmission()
+    public void AFailedPageReportsUncertaintyAndDoesNotBlockAnotherAttempt()
     {
-        W.JobStore.Initialize(Database);
         var request = Request();
+        var service = new W.PrintService(_queue);
         _queue.FailAfterFirst = true;
-        using (var store = new W.JobStore(Database))
-        {
-            var service = new W.PrintService(_queue, store);
-            Assert.Equal("OutcomeUnknown", Assert.Throws<M.PrintFailure>(() => service.Print(request)).Message);
-        }
-
-        using var restarted = new W.JobStore(Database);
-        var retry = new W.PrintService(_queue, restarted);
-        Assert.Equal("OutcomeUnknown", Assert.Throws<M.PrintFailure>(() => retry.Print(request)).Message);
-        var result = retry.Status(_jobId, ["Test"]);
-        Assert.Equal("OutcomeUnknown", result.SubmissionStatus);
-        Assert.Equal(79, result.PrintJobId);
-        Assert.Equal("NotInQueue", result.QueueStatus);
-        Assert.Equal(1, _queue.Starts);
+        Assert.Equal("OutcomeUnknown", Assert.Throws<M.PrintFailure>(() => service.Print(request)).Message);
         Assert.Equal(0, _queue.Completed);
         Assert.Single(_queue.Pages);
+
+        _queue.FailAfterFirst = false;
+        service.Print(request);
+        Assert.Equal(2, _queue.Starts);
+        Assert.Equal(1, _queue.Completed);
     }
 
     [WindowsFact]
     public void CheckRotationEncryptionAndMalformedPdfWithoutSendingAnyPages()
     {
-        W.JobStore.Initialize(Database);
-        using var store = new W.JobStore(Database);
-        var service = new W.PrintService(_queue, store);
+        var service = new W.PrintService(_queue);
         var rotated = Request("fixtures/rotated.pdf", 1);
         var encrypted = Request("fixtures/encrypted.pdf", 1);
         Assert.Equal("InvalidPdf", Assert.Throws<M.PrintFailure>(() => service.Print(encrypted)).Message);
@@ -187,22 +170,17 @@ public sealed class WorkerTests : IDisposable
         Assert.Equal("InvalidPdf", Assert.Throws<M.PrintFailure>(() => service.Print(broken)).Message);
         Assert.Equal("PaperMismatch", Assert.Throws<M.PrintFailure>(() => service.Print(rotated)).Message);
         Assert.Equal(0, _queue.Starts);
-        Assert.Null(store.Find(_jobId));
         service.Print(rotated with { Document = rotated.Document! with { ScaleMode = "Fit" } });
         Assert.Equal(1, _queue.Completed);
         Assert.True(_queue.LastLayout.Width > _queue.LastLayout.Height);
     }
 
     [WindowsFact]
-    public void FailureDuringStartNeverResubmits()
+    public void FailureDuringStartDoesNotRetryAutomatically()
     {
-        W.JobStore.Initialize(Database);
         var request = Request();
         _queue.InterruptAfterStart = true;
-        using var store = new W.JobStore(Database);
-        var service = new W.PrintService(_queue, store);
-        Assert.Equal("OutcomeUnknown", Assert.Throws<M.PrintFailure>(() => service.Print(request)).Message);
-        Assert.Null(store.Find(_jobId)!.PrintJobId);
+        var service = new W.PrintService(_queue);
         Assert.Equal("OutcomeUnknown", Assert.Throws<M.PrintFailure>(() => service.Print(request)).Message);
         Assert.Equal(1, _queue.Starts);
         Assert.Empty(_queue.Pages);
@@ -216,23 +194,31 @@ public sealed class WorkerTests : IDisposable
         public int Completed { get; private set; }
         public bool InterruptAfterStart { get; set; }
         public bool FailAfterFirst { get; set; }
-        public bool Offline { get; set; }
+        public string? Title { get; set; }
+        public int Lookups { get; private set; }
         public List<int> Pages { get; } = [];
         public W.Layout LastLayout { get; private set; }
         public W.PageArea Area => new(800, 1200, 203, 203);
-        public string Status(W.SavedJob job) => "NotInQueue";
-        public M.PrinterInfo[] List(string[] allowed) => Offline ? [] : [new("Test", false)];
+        public (int Number, string Status)? FindJob(string printer, string marker)
+        {
+            Lookups++;
+            var status = W.WindowsQueue.MatchStatus(marker, Title, 16);
+            return status is null ? null : (79, status);
+        }
+
+        public M.PrinterInfo[] List(string[] allowed) => allowed.Contains("Test") ? [new("Test", false)] : [];
         public W.IPrintDocument Prepare(string printer, M.PrintPdfInput input) => this;
 
         public int Start(string documentName)
         {
+            Title = documentName;
             Starts++;
             if (InterruptAfterStart)
             {
                 throw new IOException();
             }
 
-            return 79;
+            return 78 + Starts;
         }
 
         public void Write(int pageNumber, W.Raster page)
